@@ -32,7 +32,7 @@ export interface HistoryRow {
 
 export interface ClientHistory {
   rows: HistoryRow[]
-  /** Billable hikes, including late cancels outside boarding stays. */
+  /** Billable hikes, including late cancels. */
   hikes: number
   billedLateCancels: number
   overnights: number
@@ -95,12 +95,12 @@ export function buildClientHistory(
     if (e.check_in_date < start || e.check_in_date > end) continue
     if (e.cancelled) {
       const replacedByBoarding = e.cancel_reason === 'boarding'
-      const billedLate = e.late_cancel && !replacedByBoarding && !(e.boarding_entry_id || e.pickup_at_jaimes || e.dropoff_at_jaimes)
+      const billedLate = e.late_cancel && !replacedByBoarding
       if (!replacedByBoarding) {
         cancellations++
         if (e.late_cancel) lateCancellations++
       }
-      // A late cancel is billed as a hike (not during a boarding stay, matching the monthly report).
+      // A late cancel is billed as a hike, even during a boarding stay (matching the monthly report).
       if (billedLate) {
         hikeCount++
         billedLateCancels++

@@ -152,9 +152,8 @@ export function buildMonthlyReport(
           reason: REASON_LABELS[e.cancel_reason ?? 'other'],
           late: e.late_cancel,
         })
-        // A late cancel is billed as a hike -- unless it was during a boarding
-        // stay, whose hikes are included in the boarding.
-        if (e.late_cancel && !isBoardingHike(e)) {
+        // A late cancel is billed as a hike, even during a boarding stay.
+        if (e.late_cancel) {
           r.hikes.push(e.check_in_date)
           r.lateCancels.push(e.check_in_date)
         }
