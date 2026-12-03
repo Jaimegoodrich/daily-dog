@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf'
-import { dogReportLines, type ClientMonthReport } from '@/lib/monthlyReport'
+import { billingNoteLines, dogReportLines, type ClientMonthReport } from '@/lib/monthlyReport'
 
 const MARGIN = 54 // 0.75in
 const LINE = 14
@@ -52,6 +52,13 @@ export function buildMonthlyReportPdf(clients: ClientMonthReport[], monthLabel: 
         const nested = line.startsWith('  ')
         write(line.trim(), { indent: nested ? 28 : 8 })
       }
+      y += 8
+    }
+    const notes = billingNoteLines(client)
+    if (notes.length > 0) {
+      ensureRoom(LINE * 2)
+      write('Also bill for:', { bold: true, indent: 8 })
+      for (const line of notes) write(line, { indent: 28 })
       y += 8
     }
     y += 6

@@ -179,6 +179,14 @@ export interface Photo {
   created_at: string
 }
 
+export interface BillingNote {
+  id: string
+  client_id: string
+  date: string
+  note: string
+  created_at: string
+}
+
 export interface AdminNote {
   date: string
   note: string

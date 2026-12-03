@@ -101,7 +101,14 @@ export function ClientHistory() {
         const stays = (stayData as unknown as HistoryStay[] | null) ?? []
         const sitterDays = await fetchSitterDays(stays.map((s) => s.id))
         for (const s of stays) s.sitterDays = sitterDays.get(s.id)
-        if (!stale) setHistory(buildClientHistory(start, end, hikes, stays))
+        // Errors (e.g. the billing notes migration not run yet) just mean no notes.
+        const { data: noteData } = await supabase
+          .from('billing_notes')
+          .select('date, note')
+          .eq('client_id', clientId)
+          .gte('date', start)
+          .lte('date', end)
+        if (!stale) setHistory(buildClientHistory(start, end, hikes, stays, noteData ?? []))
       } catch (e) {
         if (!stale) {
           setHistory(null)

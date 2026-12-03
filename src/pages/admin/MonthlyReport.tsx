@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/Field'
 import { Spinner } from '@/components/ui/Spinner'
 import { downloadCSV, downloadText } from '@/lib/csv'
 import {
+  billingNoteLines,
   buildMonthlyReport,
   dogReportLines,
   formatDay,
@@ -15,6 +16,7 @@ import {
   monthBounds,
   type ClientMonthReport,
   type DogWithClient,
+  type MonthBillingNote,
   type StayWithTransports,
 } from '@/lib/monthlyReport'
 import type { ScheduleEntry } from '@/types/database'
@@ -60,7 +62,7 @@ export function MonthlyReport() {
     async function load() {
       setClients(null)
       const { start, end } = monthBounds(month)
-      const [hikes, { data: stayData }, { data: dogData }, { data: patternData }] = await Promise.all([
+      const [hikes, { data: stayData }, { data: dogData }, { data: patternData }, { data: noteData }] = await Promise.all([
         fetchAllHikes(start, end),
         supabase
           .from('schedule_entries')
@@ -70,6 +72,14 @@ export function MonthlyReport() {
           .gte('check_out_date', start),
         supabase.from('dogs').select('*, client:clients(*)'),
         supabase.from('dog_weekly_pattern').select('dog_id, day_of_week'),
+        // Errors (e.g. the billing notes migration not run yet) just mean no notes.
+        supabase
+          .from('billing_notes')
+          .select('client_id, date, note, client:clients(main_name)')
+          .gte('date', start)
+          .lte('date', end)
+          .order('date')
+          .order('created_at'),
       ])
       const patternByDog = new Map<string, Set<number>>()
       for (const p of patternData ?? []) {
@@ -86,7 +96,8 @@ export function MonthlyReport() {
           (dogData as DogWithClient[] | null) ?? [],
           hikes,
           stays,
-          patternByDog
+          patternByDog,
+          (noteData as unknown as MonthBillingNote[] | null) ?? []
         )
       )
     }
@@ -97,7 +108,12 @@ export function MonthlyReport() {
   }, [month])
 
   function clientText(c: ClientMonthReport) {
-    return [`${c.clientName} — ${monthLabel(month)}`, ...c.dogs.flatMap((d) => ['', ...dogReportLines(d)])].join('\n')
+    const notes = billingNoteLines(c)
+    return [
+      `${c.clientName} — ${monthLabel(month)}`,
+      ...c.dogs.flatMap((d) => ['', ...dogReportLines(d)]),
+      ...(notes.length > 0 ? ['', 'Also bill for:', ...notes.map((n) => `  ${n}`)] : []),
+    ].join('\n')
   }
 
   async function copyClient(c: ClientMonthReport) {
@@ -140,10 +156,14 @@ export function MonthlyReport() {
         'Boarding Stays',
         'Off-Site Nights (Sitter)',
         'After-Hours Pickups/Dropoffs',
+        'Billing Notes',
       ],
     ]
     for (const c of clients ?? []) {
-      for (const d of c.dogs) {
+      // The family's billing notes go on its first row (a row of their own if no dog had activity).
+      const notes = billingNoteLines(c).join('; ')
+      if (c.dogs.length === 0) rows.push([c.clientName, '', '', '', '', '', '', '', '', '', notes])
+      c.dogs.forEach((d, i) => {
         rows.push([
           c.clientName,
           d.dog.name,
@@ -165,8 +185,9 @@ export function MonthlyReport() {
           d.stays
             .flatMap((s) => s.afterHours.map((t) => `${t.kind} ${formatDay(t.date)} ${formatTimeOfDay(t.time)}`))
             .join('; '),
+          i === 0 ? notes : '',
         ])
-      }
+      })
     }
     downloadCSV(`monthly-report-${month}.csv`, rows)
   }
@@ -190,7 +211,7 @@ export function MonthlyReport() {
       </div>
       <p className="mb-6 text-ocean-700/70">
         For each client and dog: hikes, adds outside the regular schedule, cancellations, boarding overnights, and
-        after-hours pickups and dropoffs for {monthLabel(month)}.
+        after-hours pickups and dropoffs, and billing notes for {monthLabel(month)}.
       </p>
 
       {clients === null && (
@@ -226,6 +247,16 @@ export function MonthlyReport() {
                   </div>
                 )
               })}
+              {c.billingNotes.length > 0 && (
+                <div className="rounded-2xl bg-green-50 p-3 text-sm text-ocean-800">
+                  <p className="font-semibold text-ocean-900">💵 Also bill for</p>
+                  {billingNoteLines(c).map((line, i) => (
+                    <p key={i} className="pl-4">
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
           </Card>
         ))}

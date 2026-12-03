@@ -75,9 +75,14 @@ export function buildClientHistory(
   start: string,
   end: string,
   hikes: HistoryHike[],
-  stays: HistoryStay[]
+  stays: HistoryStay[],
+  billingNotes: { date: string; note: string }[] = []
 ): ClientHistory {
   const rows: HistoryRow[] = []
+  for (const n of billingNotes) {
+    if (n.date < start || n.date > end) continue
+    rows.push({ date: n.date, dogName: '', service: 'Billing note', pickup: '', dropoff: '', by: '', notes: n.note, cancelled: false })
+  }
   let hikeCount = 0
   let overnights = 0
   let cancellations = 0

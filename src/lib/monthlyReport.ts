@@ -40,6 +40,15 @@ export interface ClientMonthReport {
   clientId: string
   clientName: string
   dogs: DogMonthReport[]
+  /** Extra things to bill for (grooming, leashes, ...), in date order. */
+  billingNotes: { date: string; note: string }[]
+}
+
+export interface MonthBillingNote {
+  client_id: string
+  date: string
+  note: string
+  client: { main_name: string } | null
 }
 
 export function monthBounds(month: string) {
@@ -98,7 +107,8 @@ export function buildMonthlyReport(
   dogs: DogWithClient[],
   hikes: ScheduleEntry[],
   stays: StayWithTransports[],
-  patternByDog: Map<string, Set<number>>
+  patternByDog: Map<string, Set<number>>,
+  billingNotes: MonthBillingNote[] = []
 ): ClientMonthReport[] {
   const { start, end } = monthBounds(month)
   const byDog = new Map<string, DogMonthReport>()
@@ -172,21 +182,30 @@ export function buildMonthlyReport(
   }
 
   const byClient = new Map<string, ClientMonthReport>()
+  const clientReport = (clientId: string, clientName: string | undefined) => {
+    let c = byClient.get(clientId)
+    if (!c) {
+      c = { clientId, clientName: clientName ?? 'Unknown client', dogs: [], billingNotes: [] }
+      byClient.set(clientId, c)
+    }
+    return c
+  }
   for (const r of byDog.values()) {
     r.hikes.sort()
     r.adds.sort()
     r.cancellations.sort((a, b) => a.date.localeCompare(b.date))
     r.stays.sort((a, b) => a.checkIn.localeCompare(b.checkIn))
-    const clientId = r.dog.client_id
-    let c = byClient.get(clientId)
-    if (!c) {
-      c = { clientId, clientName: r.dog.client?.main_name ?? 'Unknown client', dogs: [] }
-      byClient.set(clientId, c)
-    }
-    c.dogs.push(r)
+    clientReport(r.dog.client_id, r.dog.client?.main_name).dogs.push(r)
+  }
+  for (const n of billingNotes) {
+    if (n.date < start || n.date > end) continue
+    clientReport(n.client_id, n.client?.main_name).billingNotes.push({ date: n.date, note: n.note })
   }
   const clients = [...byClient.values()]
-  for (const c of clients) c.dogs.sort((a, b) => a.dog.name.localeCompare(b.dog.name))
+  for (const c of clients) {
+    c.dogs.sort((a, b) => a.dog.name.localeCompare(b.dog.name))
+    c.billingNotes.sort((a, b) => a.date.localeCompare(b.date))
+  }
   return clients.sort((a, b) => a.clientName.localeCompare(b.clientName))
 }
 
@@ -225,4 +244,9 @@ export function dogReportLines(r: DogMonthReport): string[] {
     lines.push(`Boarding ${formatDay(s.checkIn)} – ${formatDay(s.checkOut)} was cancelled.`)
   }
   return lines
+}
+
+/** "December 3: Grooming – bath and nails" lines for a family's billing notes. */
+export function billingNoteLines(c: ClientMonthReport): string[] {
+  return c.billingNotes.map((n) => `${formatDay(n.date)}: ${n.note}`)
 }
