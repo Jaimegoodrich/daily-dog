@@ -1,7 +1,8 @@
 import type { AfterHoursTransport, Client, Dog, ScheduleEntry } from '@/types/database'
+import { datesBySitter, type SitterDays } from '@/lib/sitters'
 
 export type DogWithClient = Dog & { client: Client | null }
-export type StayWithTransports = ScheduleEntry & { transports: AfterHoursTransport[] }
+export type StayWithTransports = ScheduleEntry & { transports: AfterHoursTransport[]; sitterDays?: SitterDays }
 
 export const REASON_LABELS: Record<string, string> = {
   vet: 'Vet',
@@ -21,6 +22,8 @@ export interface DogStay {
   checkOut: string
   /** Nights of the stay that fall in the report month (the date each night starts). */
   nights: string[]
+  /** Nights in the report month spent off site with a sitter instead of at the house, by sitter. */
+  sitterNights: [string, string[]][]
   afterHours: { kind: 'pickup' | 'dropoff'; date: string; time: string }[]
 }
 
@@ -164,7 +167,8 @@ export function buildMonthlyReport(
       .filter((t) => t.date >= start && t.date <= end)
       .map((t) => ({ kind: t.kind, date: t.date, time: t.time }))
       .sort((a, b) => a.date.localeCompare(b.date))
-    r.stays.push({ id: s.id, checkIn: s.check_in_date, checkOut: s.check_out_date, nights, afterHours })
+    const sitterNights = datesBySitter(s.sitterDays ?? {}, nights)
+    r.stays.push({ id: s.id, checkIn: s.check_in_date, checkOut: s.check_out_date, nights, sitterNights, afterHours })
   }
 
   const byClient = new Map<string, ClientMonthReport>()
@@ -208,6 +212,11 @@ export function dogReportLines(r: DogMonthReport): string[] {
           ? `${nightCount} overnight${nightCount === 1 ? '' : 's'} this month (nights of ${formatDayList(s.nights)}).`
           : 'no overnights this month.')
     )
+    for (const [sitter, nights] of s.sitterNights) {
+      lines.push(
+        `  Off site with ${sitter}: ${nights.length} night${nights.length === 1 ? '' : 's'} (${formatDayList(nights)}).`
+      )
+    }
     for (const t of s.afterHours) {
       lines.push(`  After-hours ${t.kind} ${formatDay(t.date)} at ${formatTimeOfDay(t.time)}.`)
     }

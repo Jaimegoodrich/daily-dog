@@ -6,8 +6,9 @@ import { Input, Select } from '@/components/ui/Field'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import type { AfterHoursTransport, Client, Dog, ScheduleEntry } from '@/types/database'
+import { SITTERS, datesBySitter, fetchSitterDays, type SitterDays } from '@/lib/sitters'
 
-type Stay = ScheduleEntry & { dog: Dog & { client: Client }; transports: AfterHoursTransport[] }
+type Stay = ScheduleEntry & { dog: Dog & { client: Client }; transports: AfterHoursTransport[]; sitterDays: SitterDays }
 type EmployeeOption = { id: string; display_name: string }
 type Leg = 'pickup' | 'dropoff'
 
@@ -44,6 +45,35 @@ function formatDay(date: string) {
   return new Date(date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
+/** Every day of a stay, check-in through check-out. */
+function stayDays(checkIn: string, checkOut: string) {
+  const days: string[] = []
+  for (let d = checkIn; d <= checkOut && days.length < 400; d = addDays(d, 1)) days.push(d)
+  return days
+}
+
+/** "With Lauren Thu Dec 3 – Sat Dec 5 · With Brenda Sun Dec 6" ("" when every day is at the house). */
+function sitterSummary(days: SitterDays, checkIn: string, checkOut: string) {
+  return datesBySitter(days, stayDays(checkIn, checkOut))
+    .map(([sitter, dates]) => {
+      // Collapse consecutive days into ranges.
+      const ranges: string[] = []
+      let start = dates[0]
+      let prev = dates[0]
+      for (const d of [...dates.slice(1), '']) {
+        if (d && d === addDays(prev, 1)) {
+          prev = d
+          continue
+        }
+        ranges.push(start === prev ? formatDay(start) : `${formatDay(start)} – ${formatDay(prev)}`)
+        start = d
+        prev = d
+      }
+      return `With ${sitter} ${ranges.join(', ')}`
+    })
+    .join(' · ')
+}
+
 /** "18:30:00" -> "6:30 PM" */
 function formatTimeOfDay(time: string) {
   const [h, m] = time.split(':').map(Number)
@@ -71,7 +101,9 @@ export function AdminBoarding() {
       .lte('check_in_date', monthEnd)
       .gte('check_out_date', monthStart)
       .order('check_in_date')
-    setStays((data as Stay[] | null) ?? [])
+    const rows = (data as Omit<Stay, 'sitterDays'>[] | null) ?? []
+    const sitterDays = await fetchSitterDays(rows.map((s) => s.id))
+    setStays(rows.map((s) => ({ ...s, sitterDays: sitterDays.get(s.id) ?? {} })))
   }
 
   useEffect(() => {
@@ -140,23 +172,31 @@ export function AdminBoarding() {
                   >
                     <p className="text-xs font-semibold text-ocean-700/70">{i + 1}</p>
                     <div className="flex flex-col gap-0.5">
-                      {here.map((s) => (
-                        <button
-                          key={s.id}
-                          onClick={() => setEditing(s)}
-                          title={`${s.dog.name}: ${formatDay(s.check_in_date)} – ${formatDay(s.check_out_date)}`}
-                          className={`truncate rounded px-1 text-left text-[11px] font-semibold ${
-                            day === s.check_in_date
-                              ? 'bg-green-100 text-green-800'
-                              : day === s.check_out_date
-                                ? 'bg-sun-100 text-sun-800'
-                                : 'bg-ocean-100 text-ocean-800'
-                          }`}
-                        >
-                          {day === s.check_in_date ? '→ ' : day === s.check_out_date ? '← ' : ''}
-                          {s.dog.name}
-                        </button>
-                      ))}
+                      {here.map((s) => {
+                        const sitter = s.sitterDays[day]
+                        return (
+                          <button
+                            key={s.id}
+                            onClick={() => setEditing(s)}
+                            title={`${s.dog.name}: ${formatDay(s.check_in_date)} – ${formatDay(s.check_out_date)}${
+                              sitter ? ` · with ${sitter} today` : ''
+                            }`}
+                            className={`truncate rounded px-1 text-left text-[11px] font-semibold ${
+                              sitter
+                                ? 'bg-violet-100 text-violet-800'
+                                : day === s.check_in_date
+                                  ? 'bg-green-100 text-green-800'
+                                  : day === s.check_out_date
+                                    ? 'bg-sun-100 text-sun-800'
+                                    : 'bg-ocean-100 text-ocean-800'
+                            }`}
+                          >
+                            {day === s.check_in_date ? '→ ' : day === s.check_out_date ? '← ' : ''}
+                            {s.dog.name}
+                            {sitter && ` · ${sitter[0]}`}
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 )
@@ -165,7 +205,10 @@ export function AdminBoarding() {
             <p className="mt-3 text-xs text-ocean-700/60">
               <span className="rounded bg-green-100 px-1 font-semibold text-green-800">→ Check-in</span>{' '}
               <span className="rounded bg-ocean-100 px-1 font-semibold text-ocean-800">Boarding</span>{' '}
-              <span className="rounded bg-sun-100 px-1 font-semibold text-sun-800">← Check-out</span>
+              <span className="rounded bg-sun-100 px-1 font-semibold text-sun-800">← Check-out</span>{' '}
+              <span className="rounded bg-violet-100 px-1 font-semibold text-violet-800">
+                With a sitter ({SITTERS.map((n) => `${n[0]} = ${n}`).join(', ')})
+              </span>
             </p>
           </Card>
 
@@ -236,6 +279,12 @@ function StayCard({ stay, employees, onOpen }: { stay: Stay; employees: Employee
           {stay.dropoff_status === 'dropped_off' && ' ✅'}
         </p>
       </div>
+      {sitterSummary(stay.sitterDays, stay.check_in_date, stay.check_out_date) && (
+        <p className="mt-2 rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900">
+          <span className="font-semibold">🏡 Off site: </span>
+          {sitterSummary(stay.sitterDays, stay.check_in_date, stay.check_out_date)} · no hikes those days
+        </p>
+      )}
       {stay.belongings_notes && (
         <p className="mt-2 rounded-lg bg-sand-50 px-3 py-2 text-sm text-ocean-800">
           <span className="font-semibold">Belongings: </span>
@@ -273,6 +322,7 @@ function BoardingForm({
   const [checkOut, setCheckOut] = useState(initialOut)
   const [pickup, setPickup] = useState<LegForm>(legFormFor(stay, 'pickup', initialIn))
   const [dropoff, setDropoff] = useState<LegForm>(legFormFor(stay, 'dropoff', initialOut))
+  const [sitterDays, setSitterDays] = useState<SitterDays>(stay?.sitterDays ?? {})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -331,6 +381,23 @@ function BoardingForm({
       if (error) {
         setSaving(false)
         return setError(error.message)
+      }
+    }
+
+    if (stay || Object.keys(sitterDays).length > 0) {
+      const away = stayDays(checkIn, checkOut).filter((d) => sitterDays[d])
+      const before = stay ? Object.keys(stay.sitterDays).filter((d) => d >= checkIn && d <= checkOut) : []
+      const changed = away.length !== before.length || away.some((d) => stay?.sitterDays[d] !== sitterDays[d])
+      if (changed) {
+        const { error } = await supabase.rpc('set_boarding_sitter_days', {
+          p_entry_id: entryId,
+          p_dates: away,
+          p_sitters: away.map((d) => sitterDays[d]),
+        })
+        if (error) {
+          setSaving(false)
+          return setError(error.message)
+        }
       }
     }
 
@@ -426,6 +493,10 @@ function BoardingForm({
         employees={employees}
       />
 
+      {nights >= 1 && (
+        <SitterFields days={stayDays(checkIn, checkOut)} sitterDays={sitterDays} setSitterDays={setSitterDays} />
+      )}
+
       {stay?.belongings_notes && (
         <p className="rounded-lg bg-sand-50 px-3 py-2 text-sm text-ocean-800">
           <span className="font-semibold">Belongings: </span>
@@ -494,6 +565,84 @@ function LegFields({
             </Select>
           </div>
         </div>
+      )}
+    </div>
+  )
+}
+
+const HOME = ''
+
+/** Where the dog stays each day: the house by default, or with a sitter for some or all days. */
+function SitterFields({
+  days,
+  sitterDays,
+  setSitterDays,
+}: {
+  days: string[]
+  sitterDays: SitterDays
+  setSitterDays: (days: SitterDays) => void
+}) {
+  const away = days.filter((d) => sitterDays[d])
+  const [showDays, setShowDays] = useState(away.length > 0 && away.length < days.length)
+  const allWith = (who: string) => days.length > 0 && days.every((d) => (sitterDays[d] ?? HOME) === who)
+  const mode = showDays ? 'days' : SITTERS.find(allWith) ?? (away.length === 0 ? HOME : 'days')
+
+  function setAll(who: string) {
+    setShowDays(false)
+    setSitterDays(who === HOME ? {} : Object.fromEntries(days.map((d) => [d, who])))
+  }
+
+  function setDay(day: string, who: string) {
+    const next = { ...sitterDays }
+    if (who === HOME) delete next[day]
+    else next[day] = who
+    setSitterDays(next)
+  }
+
+  return (
+    <div className="rounded-xl border border-sand-200 p-3">
+      <p className="mb-2 font-semibold text-ocean-900">Where they stay</p>
+      <label className="flex items-center gap-2 text-sm text-ocean-800">
+        <input type="radio" checked={mode === HOME} onChange={() => setAll(HOME)} />
+        🏠 My house (hikes every day)
+      </label>
+      {SITTERS.map((sitter) => (
+        <label key={sitter} className="mt-1 flex items-center gap-2 text-sm text-ocean-800">
+          <input type="radio" checked={mode === sitter} onChange={() => setAll(sitter)} />
+          🏡 With {sitter} the whole stay
+        </label>
+      ))}
+      <label className="mt-1 flex items-center gap-2 text-sm text-ocean-800">
+        <input type="radio" checked={mode === 'days'} onChange={() => setShowDays(true)} />
+        Some days with a sitter
+      </label>
+      {mode === 'days' && (
+        <div className="mt-3 flex max-h-64 flex-col gap-1 overflow-y-auto">
+          {days.map((day) => (
+            <div key={day} className="flex items-center justify-between gap-3">
+              <span className="text-sm text-ocean-800">{formatDay(day)}</span>
+              <select
+                value={sitterDays[day] ?? HOME}
+                onChange={(e) => setDay(day, e.target.value)}
+                className={`rounded-lg border px-2 py-1 text-sm ${
+                  sitterDays[day] ? 'border-violet-300 bg-violet-50 text-violet-900' : 'border-sand-200 text-ocean-800'
+                }`}
+              >
+                <option value={HOME}>My house</option>
+                {SITTERS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
+      {away.length > 0 && (
+        <p className="mt-2 text-xs text-ocean-700/70">
+          Days with a sitter come off the daily hike schedule.
+        </p>
       )}
     </div>
   )

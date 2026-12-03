@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { fetchSitterDays } from '@/lib/sitters'
 import { supabase } from '@/lib/supabaseClient'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -75,13 +76,16 @@ export function MonthlyReport() {
         if (!patternByDog.has(p.dog_id)) patternByDog.set(p.dog_id, new Set())
         patternByDog.get(p.dog_id)!.add(p.day_of_week)
       }
+      const stays = (stayData as StayWithTransports[] | null) ?? []
+      const sitterDays = await fetchSitterDays(stays.map((s) => s.id))
+      for (const s of stays) s.sitterDays = sitterDays.get(s.id)
       if (stale) return
       setClients(
         buildMonthlyReport(
           month,
           (dogData as DogWithClient[] | null) ?? [],
           hikes,
-          (stayData as StayWithTransports[] | null) ?? [],
+          stays,
           patternByDog
         )
       )
@@ -134,6 +138,7 @@ export function MonthlyReport() {
         'Cancellations',
         'Overnights',
         'Boarding Stays',
+        'Off-Site Nights (Sitter)',
         'After-Hours Pickups/Dropoffs',
       ],
     ]
@@ -151,6 +156,11 @@ export function MonthlyReport() {
           d.stays.reduce((n, s) => n + s.nights.length, 0),
           d.stays
             .map((s) => `${formatDay(s.checkIn)} – ${formatDay(s.checkOut)}: nights of ${formatDayList(s.nights)}`)
+            .join('; '),
+          d.stays
+            .flatMap((s) =>
+              s.sitterNights.map(([sitter, nights]) => `${sitter}: ${nights.length} (${formatDayList(nights)})`)
+            )
             .join('; '),
           d.stays
             .flatMap((s) => s.afterHours.map((t) => `${t.kind} ${formatDay(t.date)} ${formatTimeOfDay(t.time)}`))

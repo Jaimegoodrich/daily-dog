@@ -167,6 +167,16 @@ create table after_hours_transports (
   unique (schedule_entry_id, kind)
 );
 
+-- Days of a boarding stay spent with a sitter (Lauren, Brenda) instead of at
+-- Jaime's; no row = at Jaime's. A sitter day has no hike.
+create table boarding_sitter_days (
+  stay_id uuid not null references schedule_entries (id) on delete cascade,
+  date date not null,
+  sitter text not null check (btrim(sitter) <> ''),
+  created_at timestamptz not null default now(),
+  primary key (stay_id, date)
+);
+
 create table dog_weekly_pattern (
   id uuid primary key default gen_random_uuid(),
   dog_id uuid not null references dogs (id) on delete cascade,
@@ -694,6 +704,7 @@ alter table dogs enable row level security;
 alter table routes enable row level security;
 alter table schedule_entries enable row level security;
 alter table after_hours_transports enable row level security;
+alter table boarding_sitter_days enable row level security;
 alter table dog_weekly_pattern enable row level security;
 alter table daily_reports enable row level security;
 alter table admin_notes enable row level security;
@@ -776,6 +787,9 @@ create policy "daily_reports_insert_own" on daily_reports for insert
 -- All writes go through the RPCs below.
 create policy "after_hours_transports_select" on after_hours_transports for select
   using (is_admin() or employee_id = current_employee_id());
+
+create policy "boarding_sitter_days_select" on boarding_sitter_days for select
+  using (is_admin());
 
 -- admin_notes: any signed-in staff can read, only admin can write.
 create policy "admin_notes_select_authenticated" on admin_notes for select
@@ -1056,7 +1070,10 @@ begin
     and cancelled = true and cancel_reason = 'boarding';
 
   update schedule_entries se
-  set pickup_at_jaimes = false, dropoff_at_jaimes = false, boarding_entry_id = null, updated_at = now()
+  set pickup_at_jaimes = false, dropoff_at_jaimes = false, boarding_entry_id = null,
+      cancelled = case when se.cancel_reason = 'boarding' then false else se.cancelled end,
+      cancel_reason = case when se.cancel_reason = 'boarding' then null else se.cancel_reason end,
+      updated_at = now()
   where se.boarding_entry_id = p_entry_id
     and se.pickup_status = 'pending'
     and exists (
@@ -1094,7 +1111,16 @@ begin
     v_pickup_jaimes := v_day > v_stay.check_in_date;
     v_dropoff_jaimes := v_day < v_stay.check_out_date or v_stay.after_hours_dropoff;
 
-    if not (v_day = v_stay.check_in_date and v_stay.after_hours_pickup) then
+    if exists (select 1 from boarding_sitter_days where stay_id = p_entry_id and date = v_day) then
+      update schedule_entries
+      set cancelled = true, cancel_reason = 'boarding', boarding_entry_id = p_entry_id,
+          pickup_at_jaimes = false, dropoff_at_jaimes = false,
+          pickup_route_id = null, pickup_route_order = null,
+          dropoff_route_id = null, dropoff_route_order = null,
+          updated_at = now()
+      where dog_id = v_stay.dog_id and type = 'hike' and check_in_date = v_day
+        and cancelled = false and pickup_status = 'pending';
+    elsif not (v_day = v_stay.check_in_date and v_stay.after_hours_pickup) then
       update schedule_entries
       set pickup_at_jaimes = v_pickup_jaimes, dropoff_at_jaimes = v_dropoff_jaimes,
           boarding_entry_id = p_entry_id, updated_at = now()
@@ -1118,6 +1144,45 @@ $$;
 
 revoke execute on function clear_boarding_hikes(uuid) from public, anon, authenticated;
 revoke execute on function build_boarding_hikes(uuid) from public, anon, authenticated;
+
+-- Replaces which days of a stay are spent with a sitter, then rebuilds the
+-- stay's hikes. p_dates[i] is with p_sitters[i]; days not listed are at
+-- Jaime's. Days outside the stay are ignored.
+create function set_boarding_sitter_days(p_entry_id uuid, p_dates date[], p_sitters text[])
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_stay schedule_entries%rowtype;
+begin
+  if not is_admin() then
+    raise exception 'Only admin can manage boarding';
+  end if;
+  if coalesce(array_length(p_dates, 1), 0) <> coalesce(array_length(p_sitters, 1), 0) then
+    raise exception 'Each day needs a sitter';
+  end if;
+
+  select * into v_stay from schedule_entries where id = p_entry_id and type = 'boarding';
+  if not found then
+    raise exception 'Boarding not found';
+  end if;
+
+  perform clear_boarding_hikes(p_entry_id);
+
+  delete from boarding_sitter_days where stay_id = p_entry_id;
+  insert into boarding_sitter_days (stay_id, date, sitter)
+  select p_entry_id, d.date, btrim(d.sitter)
+  from unnest(p_dates, p_sitters) as d(date, sitter)
+  where d.date between v_stay.check_in_date and v_stay.check_out_date
+  on conflict (stay_id, date) do update set sitter = excluded.sitter;
+
+  perform build_boarding_hikes(p_entry_id);
+end;
+$$;
+
+grant execute on function set_boarding_sitter_days(uuid, date[], text[]) to authenticated;
 
 -- Undo a hike's cancellation (Calendar); rebuilds a boarding stay covering that day.
 create function restore_hike(p_entry_id uuid)
@@ -1149,6 +1214,7 @@ begin
   limit 1;
 
   if v_stay_id is not null then
+    delete from boarding_sitter_days where stay_id = v_stay_id and date = v_entry.check_in_date;
     perform clear_boarding_hikes(v_stay_id);
     perform build_boarding_hikes(v_stay_id);
   end if;
@@ -1212,6 +1278,9 @@ begin
       scheduled_dropoff_date = p_check_out,
       updated_at = now()
   where id = p_entry_id;
+
+  delete from boarding_sitter_days
+  where stay_id = p_entry_id and (date < p_check_in or date > p_check_out);
 
   -- After-hours legs that were on the old check-in/out day follow it.
   update after_hours_transports set date = p_check_in

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { fetchSitterDays } from '@/lib/sitters'
 import { supabase } from '@/lib/supabaseClient'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -97,7 +98,10 @@ export function ClientHistory() {
             .gte('check_out_date', start),
         ])
         if (stayError) throw stayError
-        if (!stale) setHistory(buildClientHistory(start, end, hikes, (stayData as unknown as HistoryStay[] | null) ?? []))
+        const stays = (stayData as unknown as HistoryStay[] | null) ?? []
+        const sitterDays = await fetchSitterDays(stays.map((s) => s.id))
+        for (const s of stays) s.sitterDays = sitterDays.get(s.id)
+        if (!stale) setHistory(buildClientHistory(start, end, hikes, stays))
       } catch (e) {
         if (!stale) {
           setHistory(null)

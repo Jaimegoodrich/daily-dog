@@ -11,6 +11,8 @@ export type HistoryHike = ScheduleEntry & {
 
 export type HistoryStay = ScheduleEntry & {
   dog: Pick<Dog, 'id' | 'name'>
+  /** date -> sitter for days spent off site instead of at the house */
+  sitterDays?: Record<string, string>
   transports: (AfterHoursTransport & { employee: Pick<Employee, 'display_name'> | null })[]
 }
 
@@ -146,10 +148,11 @@ export function buildClientHistory(
     for (let d = s.check_in_date; d < s.check_out_date; d = addDays(d, 1)) {
       if (d < start || d > end) continue
       overnights++
+      const sitter = s.sitterDays?.[d]
       rows.push({
         date: d,
         dogName: s.dog.name,
-        service: 'Overnight boarding',
+        service: sitter ? `Overnight boarding — off site with ${sitter}` : 'Overnight boarding',
         pickup: '',
         dropoff: '',
         by: '',

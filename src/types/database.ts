@@ -144,6 +144,14 @@ export interface AfterHoursTransport {
   created_at: string
 }
 
+/** A day of a boarding stay spent with a sitter instead of at Jaime's. */
+export interface BoardingSitterDay {
+  stay_id: string
+  date: string
+  sitter: string
+  created_at: string
+}
+
 export interface DogWeeklyPattern {
   id: string
   dog_id: string
