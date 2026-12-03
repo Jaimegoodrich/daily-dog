@@ -121,8 +121,10 @@ export function buildClientHistory(
       })
       continue
     }
-    const duringStay = !!e.boarding_entry_id || e.pickup_at_jaimes || e.dropoff_at_jaimes
-    // Hikes during a boarding stay are included in the boarding, matching the monthly report.
+    // Boarding covers each overnight plus the next morning's hike (the hikes that
+    // start at Jaime's), matching the monthly report. The pickup-day hike is billed.
+    const duringStay = e.pickup_at_jaimes
+    const pickupDay = !duringStay && (!!e.boarding_entry_id || e.dropoff_at_jaimes)
     if (!duringStay) hikeCount++
     const notes = [
       e.pickup_issue_notes && `Pickup: ${e.pickup_issue_notes}`,
@@ -132,7 +134,7 @@ export function buildClientHistory(
     rows.push({
       date: e.check_in_date,
       dogName: e.dog.name,
-      service: duringStay ? 'Hike (boarding)' : 'Hike',
+      service: duringStay ? 'Hike (boarding)' : pickupDay ? 'Hike (boarding pickup day)' : 'Hike',
       pickup: timeCell(e.actual_pickup_at, e.scheduled_pickup_time, e.pickup_at_jaimes ? "at Jaime's" : undefined),
       dropoff: timeCell(
         e.actual_dropoff_at,

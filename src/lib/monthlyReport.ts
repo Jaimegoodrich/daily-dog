@@ -125,20 +125,18 @@ export function buildMonthlyReport(
   }
   const dogById = new Map(dogs.map((d) => [d.id, d]))
 
-  // A hike is part of a boarding stay if the stay built it, or — for stays
-  // booked before hikes were linked to stays — if it falls within the stay's
-  // dates. The exception is check-in day with an after-hours pickup: the dog
-  // only arrives that evening, so a hike earlier that day is a regular one.
+  // Boarding covers each overnight plus the next morning's hike, so a hike is
+  // included in the boarding on every day of a stay after check-in. The hike
+  // on pickup (check-in) day isn't included: it's billed as a hike. A stay's
+  // hikes after check-in all start at Jaime's; stays booked before hikes were
+  // linked to stays are matched by date instead.
   const activeStays = stays.filter((s) => !s.cancelled)
   const isBoardingHike = (e: ScheduleEntry) =>
-    !!e.boarding_entry_id ||
-    activeStays.some(
-      (s) =>
-        s.dog_id === e.dog_id &&
-        e.check_in_date >= s.check_in_date &&
-        e.check_in_date <= s.check_out_date &&
-        !(e.check_in_date === s.check_in_date && s.after_hours_pickup)
-    )
+    e.pickup_at_jaimes ||
+    (!e.boarding_entry_id &&
+      activeStays.some(
+        (s) => s.dog_id === e.dog_id && e.check_in_date > s.check_in_date && e.check_in_date <= s.check_out_date
+      ))
 
   for (const e of hikes) {
     const dog = dogById.get(e.dog_id)
