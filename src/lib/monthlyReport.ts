@@ -29,7 +29,10 @@ export interface DogStay {
 
 export interface DogMonthReport {
   dog: DogWithClient
+  /** Billable hike dates, including late cancels. */
   hikes: string[]
+  /** Late-cancelled hikes, which are billed as hikes (also in `hikes`). */
+  lateCancels: string[]
   adds: string[]
   cancellations: { date: string; reason: string; late: boolean }[]
   stays: DogStay[]
@@ -115,7 +118,7 @@ export function buildMonthlyReport(
   const reportFor = (dog: DogWithClient) => {
     let r = byDog.get(dog.id)
     if (!r) {
-      r = { dog, hikes: [], adds: [], cancellations: [], stays: [], cancelledStays: [] }
+      r = { dog, hikes: [], lateCancels: [], adds: [], cancellations: [], stays: [], cancelledStays: [] }
       byDog.set(dog.id, r)
     }
     return r
@@ -149,6 +152,12 @@ export function buildMonthlyReport(
           reason: REASON_LABELS[e.cancel_reason ?? 'other'],
           late: e.late_cancel,
         })
+        // A late cancel is billed as a hike -- unless it was during a boarding
+        // stay, whose hikes are included in the boarding.
+        if (e.late_cancel && !isBoardingHike(e)) {
+          r.hikes.push(e.check_in_date)
+          r.lateCancels.push(e.check_in_date)
+        }
       }
       continue
     }
@@ -192,6 +201,7 @@ export function buildMonthlyReport(
   }
   for (const r of byDog.values()) {
     r.hikes.sort()
+    r.lateCancels.sort()
     r.adds.sort()
     r.cancellations.sort((a, b) => a.date.localeCompare(b.date))
     r.stays.sort((a, b) => a.checkIn.localeCompare(b.checkIn))
@@ -214,14 +224,22 @@ export function dogReportLines(r: DogMonthReport): string[] {
   const lines: string[] = []
   lines.push(
     r.hikes.length > 0
-      ? `${r.dog.name}: ${formatDayList(r.hikes)} (${r.hikes.length} hike${r.hikes.length === 1 ? '' : 's'}).`
+      ? `${r.dog.name}: ${formatDayList(r.hikes)} (${r.hikes.length} hike${r.hikes.length === 1 ? '' : 's'}` +
+          (r.lateCancels.length > 0
+            ? `, including ${r.lateCancels.length} late cancel${r.lateCancels.length === 1 ? '' : 's'}).`
+            : ').')
       : `${r.dog.name}: No hikes this month.`
   )
   if (r.adds.length > 0) {
     lines.push(`Added outside the regular schedule: ${formatDayList(r.adds)}.`)
   }
   for (const c of r.cancellations) {
-    lines.push(`Cancelled ${formatDay(c.date)} due to ${c.reason}${c.late ? ' (late cancel)' : ''}.`)
+    const billed = c.late && r.lateCancels.includes(c.date)
+    lines.push(
+      `Cancelled ${formatDay(c.date)} due to ${c.reason}${
+        billed ? ' (late cancel, billed as a hike)' : c.late ? ' (late cancel)' : ''
+      }.`
+    )
   }
   for (const s of r.stays) {
     const nightCount = s.nights.length

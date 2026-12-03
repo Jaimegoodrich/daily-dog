@@ -32,7 +32,9 @@ export interface HistoryRow {
 
 export interface ClientHistory {
   rows: HistoryRow[]
+  /** Billable hikes, including late cancels outside boarding stays. */
   hikes: number
+  billedLateCancels: number
   overnights: number
   cancellations: number
   lateCancellations: number
@@ -87,14 +89,21 @@ export function buildClientHistory(
   let overnights = 0
   let cancellations = 0
   let lateCancellations = 0
+  let billedLateCancels = 0
 
   for (const e of hikes) {
     if (e.check_in_date < start || e.check_in_date > end) continue
     if (e.cancelled) {
       const replacedByBoarding = e.cancel_reason === 'boarding'
+      const billedLate = e.late_cancel && !replacedByBoarding && !(e.boarding_entry_id || e.pickup_at_jaimes || e.dropoff_at_jaimes)
       if (!replacedByBoarding) {
         cancellations++
         if (e.late_cancel) lateCancellations++
+      }
+      // A late cancel is billed as a hike (not during a boarding stay, matching the monthly report).
+      if (billedLate) {
+        hikeCount++
+        billedLateCancels++
       }
       rows.push({
         date: e.check_in_date,
@@ -105,7 +114,9 @@ export function buildClientHistory(
         by: '',
         notes: replacedByBoarding
           ? 'Replaced by boarding stay'
-          : `Reason: ${REASON_LABELS[e.cancel_reason ?? 'other']}${e.late_cancel ? ' (late cancel)' : ''}`,
+          : `Reason: ${REASON_LABELS[e.cancel_reason ?? 'other']}${
+              billedLate ? ' (late cancel, billed as a hike)' : e.late_cancel ? ' (late cancel)' : ''
+            }`,
         cancelled: true,
       })
       continue
@@ -213,12 +224,13 @@ export function buildClientHistory(
   rows.sort(
     (a, b) => a.date.localeCompare(b.date) || a.dogName.localeCompare(b.dogName) || order(a) - order(b)
   )
-  return { rows, hikes: hikeCount, overnights, cancellations, lateCancellations }
+  return { rows, hikes: hikeCount, billedLateCancels, overnights, cancellations, lateCancellations }
 }
 
 export function historySummary(h: ClientHistory) {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-  const parts = [plural(h.hikes, 'hike'), plural(h.overnights, 'boarding overnight'), plural(h.cancellations, 'cancellation')]
+  const hikes = plural(h.hikes, 'hike') + (h.billedLateCancels > 0 ? ` (incl. ${h.billedLateCancels} late cancel)` : '')
+  const parts = [hikes, plural(h.overnights, 'boarding overnight'), plural(h.cancellations, 'cancellation')]
   if (h.lateCancellations > 0) parts.push(`${h.lateCancellations} late`)
   return parts.join(' · ')
 }
