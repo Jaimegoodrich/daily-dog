@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabaseClient'
 import { Card } from '@/components/ui/Card'
@@ -59,6 +59,27 @@ export function RouteRun() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeId])
 
+  // Opening the route, or coming back to the app with it open, jumps to the
+  // last dog checked in. Logging a dog doesn't, so the page never moves
+  // under someone who's in the middle of using it.
+  const lastLoggedRef = useRef<HTMLDivElement>(null)
+  const jumpedRef = useRef(false)
+  const loaded = route !== null && entries !== null
+
+  useEffect(() => {
+    if (!loaded || jumpedRef.current) return
+    jumpedRef.current = true
+    lastLoggedRef.current?.scrollIntoView({ block: 'start' })
+  }, [loaded])
+
+  useEffect(() => {
+    function handleVisibility() {
+      if (document.visibilityState === 'visible') lastLoggedRef.current?.scrollIntoView({ block: 'start' })
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [])
+
   async function handleClockIn() {
     setStarting(true)
     setError(null)
@@ -109,6 +130,8 @@ export function RouteRun() {
   // report; clocking out comes last, once the report is in.
   const canLog = route.status === 'in_progress'
   const allDroppedOff = pendingDropoffs === 0
+  // Only mid-route: before clocking in or after the report, start at the top.
+  const lastLogged = canLog ? findLastLogged(pickups, dropoffs) : null
 
   return (
     <div>
@@ -165,7 +188,10 @@ export function RouteRun() {
           ahead of time; logging only unlocks once they clock in. */}
       <Section title="🚗 Pick Up">
         {pickups.map((entry) => (
-          <PickupCard key={entry.id} entry={entry} canLog={canLog} onLogged={load} />
+          // The scroll margin keeps the card clear of the sticky nav bar.
+          <div key={entry.id} ref={lastLogged === `pickup-${entry.id}` ? lastLoggedRef : undefined} className="scroll-mt-16">
+            <PickupCard entry={entry} canLog={canLog} onLogged={load} />
+          </div>
         ))}
         {pickups.length === 0 && <EmptyRow text="No pickups on this route." />}
       </Section>
@@ -176,7 +202,10 @@ export function RouteRun() {
 
       <Section title="🏠 Drop Off">
         {dropoffs.map((entry) => (
-          <DropoffCard key={entry.id} entry={entry} canLog={canLog} onLogged={load} />
+          // The scroll margin keeps the card clear of the sticky nav bar.
+          <div key={entry.id} ref={lastLogged === `dropoff-${entry.id}` ? lastLoggedRef : undefined} className="scroll-mt-16">
+            <DropoffCard entry={entry} canLog={canLog} onLogged={load} />
+          </div>
         ))}
         {dropoffs.length === 0 && <EmptyRow text="No dropoffs on this route." />}
       </Section>
@@ -213,6 +242,26 @@ export function RouteRun() {
       )}
     </div>
   )
+}
+
+// The card for the most recent pickup or dropoff logged on this route. A dog
+// can have both cards, so the key says which one.
+function findLastLogged(pickups: EntryWithDog[], dropoffs: EntryWithDog[]) {
+  const logged = [
+    ...pickups
+      .filter((e) => e.pickup_status === 'picked_up')
+      .map((e) => ({ key: `pickup-${e.id}`, at: e.actual_pickup_at })),
+    ...dropoffs
+      .filter((e) => e.dropoff_status === 'dropped_off')
+      .map((e) => ({ key: `dropoff-${e.id}`, at: e.actual_dropoff_at })),
+  ]
+  let last: { key: string; time: number } | null = null
+  for (const { key, at } of logged) {
+    if (!at) continue
+    const time = new Date(at).getTime()
+    if (!last || time >= last.time) last = { key, time }
+  }
+  return last?.key ?? null
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
