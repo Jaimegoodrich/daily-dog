@@ -82,6 +82,8 @@ export interface Dog {
   vet_name: string | null
   vet_clinic_name: string | null
   vet_phone: string | null
+  /** Lives with Jaime: every hike starts and ends at Jaime's house (kept true on hikes by the database). */
+  lives_at_jaimes: boolean
   created_at: string
 }
 

@@ -298,7 +298,8 @@ function SortableRow({
               Route {r.route_number}
             </option>
           ))}
-          {atJaimes ? (
+          {/* Dogs that live at Jaime's have no other home to go to. */}
+          {entry.dog.lives_at_jaimes ? null : atJaimes ? (
             <option value="home">{field === 'pickup' ? 'Pick up at home' : 'Drop at home'}</option>
           ) : (
             <option value="jaimes">{verb} at Jaime's</option>

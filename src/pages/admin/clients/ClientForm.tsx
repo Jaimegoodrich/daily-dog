@@ -513,6 +513,15 @@ function DogFields({
           onChange={(e) => onChange({ vet_phone: e.target.value })}
         />
       </div>
+      <label className="mt-3 flex items-center gap-2 text-sm font-semibold text-ocean-800">
+        <input
+          type="checkbox"
+          checked={dog.lives_at_jaimes ?? false}
+          onChange={(e) => onChange({ lives_at_jaimes: e.target.checked })}
+          className="h-5 w-5"
+        />
+        🏡 Lives at Jaime's house (always picked up and dropped off there)
+      </label>
       <div className="mt-3">
         <label className="mb-1 block text-sm font-semibold text-ocean-800">Picture</label>
         <input

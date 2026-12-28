@@ -88,6 +88,8 @@ create table dogs (
   vet_name text,
   vet_clinic_name text,
   vet_phone text,
+  -- Lives with Jaime: every hike starts and ends at Jaime's house.
+  lives_at_jaimes boolean not null default false,
   created_at timestamptz not null default now()
 );
 
@@ -1337,6 +1339,52 @@ begin
   where id = p_entry_id;
 end;
 $$;
+
+-- A dog that lives at Jaime's is picked up from and dropped back there on every
+-- hike, however the hike was made or changed (weekly setup, one-off adds, the
+-- end of a boarding stay).
+create function keep_resident_hikes_at_jaimes()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.type = 'hike' and exists (select 1 from dogs where id = new.dog_id and lives_at_jaimes) then
+    new.pickup_at_jaimes := true;
+    new.dropoff_at_jaimes := true;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger schedule_entries_resident_hikes
+  before insert or update of dog_id, type, pickup_at_jaimes, dropoff_at_jaimes on schedule_entries
+  for each row execute function keep_resident_hikes_at_jaimes();
+
+-- Turning the setting on or off updates hikes already scheduled from today on
+-- that haven't happened yet; past hikes keep what they had. Turning it off
+-- leaves a boarding stay's hikes alone.
+create function apply_lives_at_jaimes()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update schedule_entries
+  set pickup_at_jaimes = new.lives_at_jaimes, dropoff_at_jaimes = new.lives_at_jaimes, updated_at = now()
+  where dog_id = new.id and type = 'hike' and pickup_status = 'pending' and cancelled = false
+    and check_in_date >= current_date
+    and (new.lives_at_jaimes or boarding_entry_id is null);
+  return null;
+end;
+$$;
+
+create trigger dogs_apply_lives_at_jaimes
+  after update of lives_at_jaimes on dogs
+  for each row when (old.lives_at_jaimes is distinct from new.lives_at_jaimes)
+  execute function apply_lives_at_jaimes();
 
 -- Creates or updates a boarding stay's after-hours pickup or dropoff, and
 -- takes that leg off the hike routes.
