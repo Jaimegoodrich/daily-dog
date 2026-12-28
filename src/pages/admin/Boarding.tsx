@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -11,12 +11,6 @@ import { SITTERS, datesBySitter, fetchSitterDays, type SitterDays } from '@/lib/
 type Stay = ScheduleEntry & { dog: Dog & { client: Client }; transports: AfterHoursTransport[]; sitterDays: SitterDays }
 type EmployeeOption = { id: string; display_name: string }
 type Leg = 'pickup' | 'dropoff'
-
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-]
-const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 function pad(n: number) {
   return String(n).padStart(2, '0')
@@ -35,6 +29,16 @@ function addDays(date: string, days: number) {
   const d = new Date(date + 'T00:00:00')
   d.setDate(d.getDate() + days)
   return dateStr(d.getFullYear(), d.getMonth() + 1, d.getDate())
+}
+
+/** The Sunday on or before a date. */
+function startOfWeek(date: string) {
+  return addDays(date, -new Date(date + 'T00:00:00').getDay())
+}
+
+/** "Dec 27" */
+function formatShort(date: string) {
+  return new Date(date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
 function nightsBetween(checkIn: string, checkOut: string) {
@@ -81,28 +85,28 @@ function formatTimeOfDay(time: string) {
 }
 
 export function AdminBoarding() {
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [weekStart, setWeekStart] = useState(() => startOfWeek(todayStr()))
   const [stays, setStays] = useState<Stay[] | null>(null)
   const [employees, setEmployees] = useState<EmployeeOption[]>([])
   const [editing, setEditing] = useState<Stay | 'new' | null>(null)
 
-  const monthStart = dateStr(year, month, 1)
-  const daysInMonth = new Date(year, month, 0).getDate()
-  const monthEnd = dateStr(year, month, daysInMonth)
+  const weekEnd = addDays(weekStart, 6)
+  const latestLoad = useRef(0)
 
   async function load() {
+    const thisLoad = ++latestLoad.current
     const { data } = await supabase
       .from('schedule_entries')
       .select('*, dog:dogs(*, client:clients(*)), transports:after_hours_transports(*)')
       .eq('type', 'boarding')
       .eq('cancelled', false)
-      .lte('check_in_date', monthEnd)
-      .gte('check_out_date', monthStart)
+      .lte('check_in_date', weekEnd)
+      .gte('check_out_date', weekStart)
       .order('check_in_date')
     const rows = (data as Omit<Stay, 'sitterDays'>[] | null) ?? []
     const sitterDays = await fetchSitterDays(rows.map((s) => s.id))
+    // Flipping quickly through weeks: only the newest request counts.
+    if (thisLoad !== latestLoad.current) return
     setStays(rows.map((s) => ({ ...s, sitterDays: sitterDays.get(s.id) ?? {} })))
   }
 
@@ -110,20 +114,14 @@ export function AdminBoarding() {
     setStays(null)
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, month])
+  }, [weekStart])
 
   useEffect(() => {
     supabase.rpc('list_active_employees').then(({ data }) => setEmployees(data ?? []))
   }, [])
 
-  function shiftMonth(delta: number) {
-    const d = new Date(year, month - 1 + delta, 1)
-    setYear(d.getFullYear())
-    setMonth(d.getMonth() + 1)
-  }
-
-  const leadingBlanks = new Date(year, month - 1, 1).getDay()
   const today = todayStr()
+  const thisWeek = startOfWeek(today)
 
   return (
     <div>
@@ -132,16 +130,34 @@ export function AdminBoarding() {
         <Button onClick={() => setEditing('new')}>+ Book Boarding</Button>
       </div>
 
-      <div className="mb-4 flex items-center justify-center gap-4">
-        <button onClick={() => shiftMonth(-1)} className="text-2xl text-ocean-600" aria-label="Previous month">
-          ‹
-        </button>
-        <p className="w-44 text-center font-display text-lg font-bold text-ocean-900">
-          {MONTH_NAMES[month - 1]} {year}
-        </p>
-        <button onClick={() => shiftMonth(1)} className="text-2xl text-ocean-600" aria-label="Next month">
-          ›
-        </button>
+      <div className="mb-4 flex flex-col items-center gap-1">
+        <div className="flex items-center justify-center gap-4">
+          <button
+            onClick={() => setWeekStart(addDays(weekStart, -7))}
+            className="px-2 text-3xl text-ocean-600"
+            aria-label="Previous week"
+          >
+            ‹
+          </button>
+          <p className="w-52 text-center font-display text-lg font-bold text-ocean-900">
+            {formatShort(weekStart)} – {formatShort(weekEnd)}, {weekEnd.slice(0, 4)}
+          </p>
+          <button
+            onClick={() => setWeekStart(addDays(weekStart, 7))}
+            className="px-2 text-3xl text-ocean-600"
+            aria-label="Next week"
+          >
+            ›
+          </button>
+        </div>
+        {weekStart !== thisWeek && (
+          <button
+            onClick={() => setWeekStart(thisWeek)}
+            className="text-sm font-semibold text-ocean-600 hover:underline"
+          >
+            Back to this week
+          </button>
+        )}
       </div>
 
       {stays === null ? (
@@ -150,74 +166,63 @@ export function AdminBoarding() {
         </div>
       ) : (
         <>
-          <Card className="mb-8 p-2! sm:p-4!">
-            <div className="grid grid-cols-7 gap-1">
-              {WEEKDAY_SHORT.map((d) => (
-                <p key={d} className="pb-1 text-center text-xs font-semibold text-ocean-700/60">
-                  {d}
-                </p>
-              ))}
-              {Array.from({ length: leadingBlanks }, (_, i) => (
-                <div key={`blank-${i}`} />
-              ))}
-              {Array.from({ length: daysInMonth }, (_, i) => {
-                const day = dateStr(year, month, i + 1)
-                const here = stays.filter((s) => s.check_in_date <= day && day <= s.check_out_date)
-                return (
-                  <div
-                    key={day}
-                    className={`min-h-20 min-w-0 rounded-lg border p-1 ${
-                      day === today ? 'border-ocean-400 bg-ocean-50' : 'border-sand-200'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-ocean-700/70">{i + 1}</p>
-                    <div className="flex flex-col gap-0.5">
-                      {here.map((s) => {
-                        const sitter = s.sitterDays[day]
-                        return (
-                          <button
-                            key={s.id}
-                            onClick={() => setEditing(s)}
-                            title={`${s.dog.name}: ${formatDay(s.check_in_date)} – ${formatDay(s.check_out_date)}${
-                              sitter ? ` · with ${sitter} today` : ''
-                            }`}
-                            className={`truncate rounded px-1 text-left text-[11px] font-semibold ${
-                              sitter
-                                ? 'bg-violet-100 text-violet-800'
-                                : day === s.check_in_date
-                                  ? 'bg-green-100 text-green-800'
-                                  : day === s.check_out_date
-                                    ? 'bg-sun-100 text-sun-800'
-                                    : 'bg-ocean-100 text-ocean-800'
-                            }`}
-                          >
-                            {day === s.check_in_date ? '→ ' : day === s.check_out_date ? '← ' : ''}
+          {/* Side by side on a computer, stacked on a phone so names stay readable. */}
+          <div className="mb-8 grid grid-cols-1 gap-2 lg:grid-cols-7 xl:-mx-24">
+            {Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)).map((day) => {
+              const here = stays.filter((s) => s.check_in_date <= day && day <= s.check_out_date)
+              return (
+                <div
+                  key={day}
+                  className={`min-w-0 rounded-2xl border p-2 lg:min-h-72 lg:p-1.5 xl:p-2 ${
+                    day === today ? 'border-ocean-400 bg-ocean-50' : 'border-sand-200 bg-white'
+                  }`}
+                >
+                  <p className="mb-2 font-display text-base font-bold text-ocean-900">{formatDay(day)}</p>
+                  <div className="flex flex-col gap-2">
+                    {here.map((s) => {
+                      const sitter = s.sitterDays[day]
+                      const labels = [
+                        day === s.check_in_date ? '→ Check-in' : day === s.check_out_date ? '← Check-out' : '',
+                        sitter ? `With ${sitter}` : '',
+                      ].filter(Boolean)
+                      return (
+                        <button
+                          key={s.id}
+                          onClick={() => setEditing(s)}
+                          className={`rounded-xl px-2.5 py-2 text-left lg:px-2 xl:px-2.5 ${
+                            sitter
+                              ? 'bg-violet-100 text-violet-800'
+                              : day === s.check_in_date
+                                ? 'bg-green-100 text-green-800'
+                                : day === s.check_out_date
+                                  ? 'bg-sun-100 text-sun-800'
+                                  : 'bg-ocean-100 text-ocean-800'
+                          }`}
+                        >
+                          <span className="block font-display text-lg leading-tight font-bold wrap-anywhere lg:text-base xl:text-lg">
                             {s.dog.name}
-                            {sitter && ` · ${sitter[0]}`}
-                          </button>
-                        )
-                      })}
-                    </div>
+                          </span>
+                          {labels.map((label) => (
+                            <span key={label} className="block text-sm font-semibold">
+                              {label}
+                            </span>
+                          ))}
+                        </button>
+                      )
+                    })}
+                    {here.length === 0 && <p className="text-sm text-ocean-700/50">No dogs</p>}
                   </div>
-                )
-              })}
-            </div>
-            <p className="mt-3 text-xs text-ocean-700/60">
-              <span className="rounded bg-green-100 px-1 font-semibold text-green-800">→ Check-in</span>{' '}
-              <span className="rounded bg-ocean-100 px-1 font-semibold text-ocean-800">Boarding</span>{' '}
-              <span className="rounded bg-sun-100 px-1 font-semibold text-sun-800">← Check-out</span>{' '}
-              <span className="rounded bg-violet-100 px-1 font-semibold text-violet-800">
-                With a sitter ({SITTERS.map((n) => `${n[0]} = ${n}`).join(', ')})
-              </span>
-            </p>
-          </Card>
+                </div>
+              )
+            })}
+          </div>
 
-          <h2 className="mb-3 font-display text-lg font-bold text-ocean-800">Stays this month</h2>
+          <h2 className="mb-3 font-display text-lg font-bold text-ocean-800">Stays this week</h2>
           <div className="flex flex-col gap-3">
             {stays.map((s) => (
               <StayCard key={s.id} stay={s} employees={employees} onOpen={() => setEditing(s)} />
             ))}
-            {stays.length === 0 && <p className="text-sm text-ocean-700/50">No boarding booked this month.</p>}
+            {stays.length === 0 && <p className="text-sm text-ocean-700/50">No boarding booked this week.</p>}
           </div>
         </>
       )}
