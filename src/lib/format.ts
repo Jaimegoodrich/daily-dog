@@ -9,3 +9,10 @@ export function formatPhone(phone: string | null | undefined): string {
   }
   return phone
 }
+
+/** Tomorrow on this device's calendar (YYYY-MM-DD): when template route changes take effect. */
+export function localTomorrow() {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

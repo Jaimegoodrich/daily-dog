@@ -5,6 +5,7 @@ import { Input, Select } from '@/components/ui/Field'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { CancelScheduleForm } from '@/components/CancelScheduleForm'
+import { localTomorrow } from '@/lib/format'
 import type { Dog, ScheduleEntry } from '@/types/database'
 
 const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -107,16 +108,8 @@ export function WeeklySchedule() {
       p_dog_id: selectedDog.id,
       p_day_of_week: day,
       p_route_number: routeNumber,
+      p_from: localTomorrow(),
     })
-    // If routes already exist for occurrences of this weekday in the visible
-    // month, slot the dog into them right away instead of waiting for the
-    // next time someone opens the Routes page.
-    const matchingDates = (entries ?? [])
-      .filter((e) => new Date(e.check_in_date + 'T00:00:00').getDay() === day)
-      .map((e) => e.check_in_date)
-    for (const d of matchingDates) {
-      await supabase.rpc('apply_default_routes_for_date', { p_date: d })
-    }
     loadMonth()
   }
 
@@ -265,8 +258,8 @@ export function WeeklySchedule() {
 
             <p className="mt-3 text-xs text-ocean-700/50">
               Toggling a day sets the recurring schedule for every week going forward. Set a default
-              route per day above so the dog auto-fills onto that route number whenever it's built,
-              e.g. Mon/Wed/Fri → Route 1, Tue/Thu → Route 2. Turning a day off only stops future
+              route per day above to put the dog on that route in Template Routes, e.g. Mon/Wed/Fri →
+              Route 1, Tue/Thu → Route 2. Turning a day off only stops future
               weeks — already-scheduled upcoming days need to be cancelled individually below.
             </p>
           </Card>

@@ -103,6 +103,8 @@ create table routes (
   left_farm_at timestamptz,
   clocked_in_at timestamptz,
   clocked_out_at timestamptz,
+  -- Admin picked the driver for just this day; template changes leave it alone.
+  driver_override boolean not null default false,
   created_at timestamptz not null default now(),
   unique (date, route_number)
 );
@@ -126,6 +128,10 @@ create table schedule_entries (
   pickup_route_order int,
   dropoff_route_id uuid references routes (id) on delete set null,
   dropoff_route_order int,
+  -- Admin placed that leg (or took it off its route) for just this day;
+  -- template changes leave it alone.
+  pickup_override boolean not null default false,
+  dropoff_override boolean not null default false,
   pickup_status text not null default 'pending' check (pickup_status in ('pending', 'picked_up')),
   dropoff_status text not null default 'pending' check (dropoff_status in ('pending', 'dropped_off')),
   actual_pickup_at timestamptz,
@@ -189,6 +195,16 @@ create table dog_weekly_pattern (
   default_dropoff_order int,
   created_at timestamptz not null default now(),
   unique (dog_id, day_of_week)
+);
+
+-- Who usually drives each route on each weekday. With each dog's usual route
+-- and place in line (dog_weekly_pattern.default_*), this is the weekly template
+-- every day's routes are set up from. Edited on the Template Routes page.
+create table template_routes (
+  day_of_week int not null check (day_of_week between 0 and 6),
+  route_number int not null check (route_number between 1 and 3),
+  employee_id uuid references employees (id) on delete set null,
+  primary key (day_of_week, route_number)
 );
 
 create table daily_reports (
@@ -387,207 +403,11 @@ $$;
 
 grant execute on function ensure_schedule_for_month(int, int) to authenticated;
 
--- Sets a dog's default route (both pickup and dropoff) for a weekday, from
--- the Weekly Schedule page's per-day route picker.
-create function set_default_route(p_dog_id uuid, p_day_of_week int, p_route_number int)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  if not is_admin() then
-    raise exception 'Only admin can set default routes';
-  end if;
-
-  insert into dog_weekly_pattern (dog_id, day_of_week, default_route_number, default_dropoff_route_number)
-  values (p_dog_id, p_day_of_week, p_route_number, p_route_number)
-  on conflict (dog_id, day_of_week)
-  do update set default_route_number = excluded.default_route_number,
-                default_dropoff_route_number = excluded.default_dropoff_route_number,
-                default_pickup_order = null,
-                default_dropoff_order = null;
-end;
-$$;
-
-grant execute on function set_default_route(uuid, int, int) to authenticated;
-
--- Saves a route's current pickup (or dropoff) list -- which dogs are on it and
--- in what order -- as the default for that weekday. Called automatically
--- after every assign, move, remove or reorder on the Routes/Calendar pages.
--- Only updates dogs that already hike on this weekday every week; a one-off
--- add stays a one-off.
-create function save_route_as_default(p_route_id uuid, p_field text)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_route routes%rowtype;
-  v_dow int;
-begin
-  if not is_admin() then
-    raise exception 'Only admin can set default routes';
-  end if;
-
-  select * into v_route from routes where id = p_route_id;
-  if not found then
-    raise exception 'Route not found';
-  end if;
-  v_dow := extract(dow from v_route.date);
-
-  if p_field = 'pickup' then
-    update dog_weekly_pattern dwp
-    set default_route_number = v_route.route_number,
-        default_pickup_order = ranked.pos
-    from (
-      select dog_id, (row_number() over (order by pickup_route_order, created_at) - 1)::int as pos
-      from schedule_entries
-      where pickup_route_id = p_route_id and cancelled = false
-    ) ranked
-    where dwp.dog_id = ranked.dog_id and dwp.day_of_week = v_dow;
-  elsif p_field = 'dropoff' then
-    update dog_weekly_pattern dwp
-    set default_dropoff_route_number = v_route.route_number,
-        default_dropoff_order = ranked.pos
-    from (
-      select dog_id, (row_number() over (order by dropoff_route_order, created_at) - 1)::int as pos
-      from schedule_entries
-      where dropoff_route_id = p_route_id and cancelled = false
-    ) ranked
-    where dwp.dog_id = ranked.dog_id and dwp.day_of_week = v_dow;
-  else
-    raise exception 'p_field must be pickup or dropoff';
-  end if;
-
-  perform carry_routes_forward(v_route.date, p_field);
-end;
-$$;
-
--- Forgets a dog's default pickup (or dropoff) route for a weekday, for when
--- admin takes them off a route entirely.
-create function clear_default_route(p_dog_id uuid, p_day_of_week int, p_field text)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  if not is_admin() then
-    raise exception 'Only admin can set default routes';
-  end if;
-
-  if p_field = 'pickup' then
-    update dog_weekly_pattern set default_route_number = null, default_pickup_order = null
-    where dog_id = p_dog_id and day_of_week = p_day_of_week;
-  elsif p_field = 'dropoff' then
-    update dog_weekly_pattern set default_dropoff_route_number = null, default_dropoff_order = null
-    where dog_id = p_dog_id and day_of_week = p_day_of_week;
-  else
-    raise exception 'p_field must be pickup or dropoff';
-  end if;
-end;
-$$;
-
-grant execute on function save_route_as_default(uuid, text) to authenticated;
-grant execute on function clear_default_route(uuid, int, text) to authenticated;
-
--- Re-places regular dogs' pickups (or dropoffs) on already-set-up occurrences
--- of p_date's weekday after p_date. Internal: callers check permissions.
-create function carry_routes_forward(p_date date, p_field text)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_dow int := extract(dow from p_date);
-  v_date date;
-begin
-  for v_date in
-    select distinct date from routes
-    where date > p_date and date >= current_date - 1 and extract(dow from date) = v_dow
-  loop
-    if p_field = 'pickup' then
-      update schedule_entries se
-      set pickup_route_id = null, pickup_route_order = null
-      from routes r, dog_weekly_pattern dwp
-      where se.pickup_route_id = r.id and r.date = v_date and r.status = 'pending'
-        and se.type = 'hike' and se.pickup_status = 'pending'
-        and dwp.dog_id = se.dog_id and dwp.day_of_week = v_dow;
-    else
-      update schedule_entries se
-      set dropoff_route_id = null, dropoff_route_order = null
-      from routes r, dog_weekly_pattern dwp
-      where se.dropoff_route_id = r.id and r.date = v_date and r.status = 'pending'
-        and se.type = 'hike' and se.dropoff_status = 'pending'
-        and dwp.dog_id = se.dog_id and dwp.day_of_week = v_dow;
-    end if;
-    perform apply_default_routes_for_date(v_date);
-  end loop;
-end;
-$$;
-
-revoke execute on function carry_routes_forward(date, text) from public, anon, authenticated;
-
--- Sets who drives a route on a day (creating the route if needed), and passes
--- the change on to later occurrences of that weekday already set up that
--- still have the old driver. A later week deliberately given someone else
--- keeps them.
-create function set_route_employee(p_date date, p_route_number int, p_employee_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_old_employee_id uuid;
-  v_existed boolean;
-  v_date date;
-begin
-  if not is_admin() then
-    raise exception 'Only admin can assign routes';
-  end if;
-
-  select employee_id into v_old_employee_id from routes where date = p_date and route_number = p_route_number;
-  v_existed := found;
-
-  if v_existed then
-    update routes set employee_id = p_employee_id where date = p_date and route_number = p_route_number;
-  elsif p_employee_id is not null then
-    insert into routes (date, route_number, employee_id) values (p_date, p_route_number, p_employee_id);
-  else
-    return;
-  end if;
-
-  for v_date in
-    select distinct date from routes
-    where date > p_date and date >= current_date - 1 and extract(dow from date) = extract(dow from p_date)
-  loop
-    update routes set employee_id = p_employee_id
-    where date = v_date and route_number = p_route_number and status = 'pending'
-      and employee_id is not distinct from v_old_employee_id;
-    -- A route that didn't exist when that day was set up gets added, and its
-    -- regular dogs slotted onto it.
-    if not v_existed and p_employee_id is not null then
-      insert into routes (date, route_number, employee_id) values (v_date, p_route_number, p_employee_id)
-      on conflict (date, route_number) do nothing;
-      perform apply_default_routes_for_date(v_date);
-    end if;
-  end loop;
-end;
-$$;
-
-grant execute on function set_route_employee(date, int, uuid) to authenticated;
-
--- Fills in pickup_route_id/dropoff_route_id for any of the date's hike
--- entries that are missing one, using each dog's default route number for
--- that weekday, if a route with that number already exists for the date.
--- Honors a stored default order (default_pickup_order/default_dropoff_order)
--- when set, falling back to appending at the end otherwise. Safe to call
--- repeatedly (only ever fills in nulls, never overrides a manual
--- assignment).
+-- Sets up a day from the template: creates its routes with their usual drivers,
+-- then places each regular dog that isn't on a route yet. Safe to call
+-- repeatedly: it only fills in blanks, and skips anything admin changed for
+-- just that day (the *_override flags), including a dog taken off a route.
+-- Days gone by are left as they were.
 create function apply_default_routes_for_date(p_date date)
 returns void
 language plpgsql
@@ -596,7 +416,6 @@ set search_path = public
 as $$
 declare
   v_dow int := extract(dow from p_date);
-  v_prev_date date;
   v_entry record;
   v_route_id uuid;
   v_next_order int;
@@ -606,19 +425,20 @@ begin
   end if;
 
   -- A day of slack so an evening in US time (already tomorrow in UTC) still counts as today.
-  if p_date >= current_date - 1 then
-    select max(r.date) into v_prev_date
-    from routes r
-    where r.date < p_date and extract(dow from r.date) = v_dow;
-
-    if v_prev_date is not null then
-      insert into routes (date, route_number, employee_id)
-      select p_date, prev.route_number, prev.employee_id
-      from routes prev
-      where prev.date = v_prev_date
-      on conflict (date, route_number) do nothing;
-    end if;
+  if p_date < current_date - 1 then
+    return;
   end if;
+
+  insert into routes (date, route_number, employee_id)
+  select p_date, n, t.employee_id
+  from generate_series(1, 3) n
+  left join template_routes t on t.day_of_week = v_dow and t.route_number = n
+  where t.employee_id is not null
+    or exists (
+      select 1 from dog_weekly_pattern dwp
+      where dwp.day_of_week = v_dow and n in (dwp.default_route_number, dwp.default_dropoff_route_number)
+    )
+  on conflict (date, route_number) do nothing;
 
   for v_entry in
     select se.id, dwp.default_route_number as route_number, dwp.default_pickup_order as default_order
@@ -628,6 +448,7 @@ begin
       and se.check_in_date = p_date
       and se.cancelled = false
       and se.pickup_route_id is null
+      and not se.pickup_override
       and dwp.default_route_number is not null
     order by dwp.default_pickup_order nulls last, se.created_at
   loop
@@ -654,6 +475,7 @@ begin
       and se.cancelled = false
       and se.late_pickup_by_owner = false
       and se.dropoff_route_id is null
+      and not se.dropoff_override
       and dwp.default_dropoff_route_number is not null
     order by dwp.default_dropoff_order nulls last, se.created_at
   loop
@@ -674,6 +496,163 @@ end;
 $$;
 
 grant execute on function apply_default_routes_for_date(date) to authenticated;
+
+-- Brings days already set up from p_from on in line with a weekday's template,
+-- leaving one-day changes alone, and any day where a route has started.
+-- Internal: callers check permissions.
+create function reapply_template(p_day_of_week int, p_from date)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_date date;
+begin
+  for v_date in
+    select date from routes
+    where date >= p_from and extract(dow from date) = p_day_of_week
+    group by date
+    having bool_and(status = 'pending')
+  loop
+    update routes r
+    set employee_id = t.employee_id
+    from template_routes t
+    where r.date = v_date and not r.driver_override
+      and t.day_of_week = p_day_of_week and t.route_number = r.route_number;
+
+    update schedule_entries se
+    set pickup_route_id = null, pickup_route_order = null
+    from routes r, dog_weekly_pattern dwp
+    where se.pickup_route_id = r.id and r.date = v_date
+      and se.type = 'hike' and se.pickup_status = 'pending' and not se.pickup_override
+      and dwp.dog_id = se.dog_id and dwp.day_of_week = p_day_of_week;
+
+    update schedule_entries se
+    set dropoff_route_id = null, dropoff_route_order = null
+    from routes r, dog_weekly_pattern dwp
+    where se.dropoff_route_id = r.id and r.date = v_date
+      and se.type = 'hike' and se.dropoff_status = 'pending' and not se.dropoff_override
+      and dwp.dog_id = se.dog_id and dwp.day_of_week = p_day_of_week;
+
+    perform apply_default_routes_for_date(v_date);
+  end loop;
+end;
+$$;
+
+revoke execute on function reapply_template(int, date) from public, anon, authenticated;
+
+-- Sets a dog's template route (both pickup and dropoff) for a weekday, from
+-- the Weekly Schedule page's per-day route picker. p_from: first day already
+-- set up that should follow the change.
+create function set_default_route(p_dog_id uuid, p_day_of_week int, p_route_number int, p_from date default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_admin() then
+    raise exception 'Only admin can set default routes';
+  end if;
+
+  insert into dog_weekly_pattern (dog_id, day_of_week, default_route_number, default_dropoff_route_number)
+  values (p_dog_id, p_day_of_week, p_route_number, p_route_number)
+  on conflict (dog_id, day_of_week)
+  do update set default_route_number = excluded.default_route_number,
+                default_dropoff_route_number = excluded.default_dropoff_route_number,
+                default_pickup_order = null,
+                default_dropoff_order = null;
+
+  if p_from is not null then
+    perform reapply_template(p_day_of_week, p_from);
+  end if;
+end;
+$$;
+
+grant execute on function set_default_route(uuid, int, int, date) to authenticated;
+
+-- Template Routes page: puts these dogs, in this order, on a weekday's route
+-- for pickups or dropoffs (p_route_number null takes them off). Only dogs that
+-- hike on that weekday every week are on the template.
+create function set_template_route(
+  p_day_of_week int, p_field text, p_route_number int, p_dog_ids uuid[], p_from date
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_admin() then
+    raise exception 'Only admin can change template routes';
+  end if;
+
+  if p_field = 'pickup' then
+    update dog_weekly_pattern dwp
+    set default_route_number = p_route_number,
+        default_pickup_order = case when p_route_number is not null then (d.pos - 1)::int end
+    from unnest(p_dog_ids) with ordinality as d(dog_id, pos)
+    where dwp.dog_id = d.dog_id and dwp.day_of_week = p_day_of_week;
+  elsif p_field = 'dropoff' then
+    update dog_weekly_pattern dwp
+    set default_dropoff_route_number = p_route_number,
+        default_dropoff_order = case when p_route_number is not null then (d.pos - 1)::int end
+    from unnest(p_dog_ids) with ordinality as d(dog_id, pos)
+    where dwp.dog_id = d.dog_id and dwp.day_of_week = p_day_of_week;
+  else
+    raise exception 'p_field must be pickup or dropoff';
+  end if;
+
+  perform reapply_template(p_day_of_week, p_from);
+end;
+$$;
+
+grant execute on function set_template_route(int, text, int, uuid[], date) to authenticated;
+
+-- Template Routes page: who usually drives a route on a weekday.
+create function set_template_driver(p_day_of_week int, p_route_number int, p_employee_id uuid, p_from date)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_admin() then
+    raise exception 'Only admin can change template routes';
+  end if;
+
+  insert into template_routes (day_of_week, route_number, employee_id)
+  values (p_day_of_week, p_route_number, p_employee_id)
+  on conflict (day_of_week, route_number) do update set employee_id = excluded.employee_id;
+
+  perform reapply_template(p_day_of_week, p_from);
+end;
+$$;
+
+grant execute on function set_template_driver(int, int, uuid, date) to authenticated;
+
+-- Routes page: who drives a route on one day (creating the route if needed).
+-- The template and other weeks aren't affected.
+create function set_route_employee(p_date date, p_route_number int, p_employee_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not is_admin() then
+    raise exception 'Only admin can assign routes';
+  end if;
+
+  insert into routes (date, route_number, employee_id, driver_override)
+  values (p_date, p_route_number, p_employee_id, true)
+  on conflict (date, route_number)
+  do update set employee_id = excluded.employee_id, driver_override = true;
+end;
+$$;
+
+grant execute on function set_route_employee(date, int, uuid) to authenticated;
 
 -- Fills in one day's recurring hikes from the weekly pattern and applies the
 -- saved route defaults, for any signed-in staff. Lets the employee pages set
@@ -721,6 +700,7 @@ alter table schedule_entries enable row level security;
 alter table after_hours_transports enable row level security;
 alter table boarding_sitter_days enable row level security;
 alter table dog_weekly_pattern enable row level security;
+alter table template_routes enable row level security;
 alter table daily_reports enable row level security;
 alter table admin_notes enable row level security;
 alter table billing_notes enable row level security;
@@ -784,6 +764,10 @@ create policy "schedule_entries_select_authenticated" on schedule_entries for se
 create policy "schedule_entries_admin_write" on schedule_entries for insert with check (is_admin());
 create policy "schedule_entries_admin_update" on schedule_entries for update using (is_admin()) with check (is_admin());
 create policy "schedule_entries_admin_delete" on schedule_entries for delete using (is_admin());
+
+-- template_routes (written only through the set_template_* functions)
+create policy "template_routes_select_authenticated" on template_routes for select
+  using (auth.role() = 'authenticated');
 
 -- dog_weekly_pattern
 create policy "dog_weekly_pattern_select_authenticated" on dog_weekly_pattern for select

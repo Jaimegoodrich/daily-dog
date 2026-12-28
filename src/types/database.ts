@@ -115,6 +115,9 @@ export interface ScheduleEntry {
   pickup_route_order: number | null
   dropoff_route_id: string | null
   dropoff_route_order: number | null
+  /** That leg was changed for just this day, so the template leaves it alone. */
+  pickup_override: boolean
+  dropoff_override: boolean
   pickup_status: PickupStatus
   dropoff_status: DropoffStatus
   actual_pickup_at: string | null
@@ -160,7 +163,16 @@ export interface DogWeeklyPattern {
   day_of_week: number
   default_route_number: number | null
   default_dropoff_route_number: number | null
+  default_pickup_order: number | null
+  default_dropoff_order: number | null
   created_at: string
+}
+
+/** Who usually drives a route on a weekday. */
+export interface TemplateRoute {
+  day_of_week: number
+  route_number: number
+  employee_id: string | null
 }
 
 export interface DailyReport {

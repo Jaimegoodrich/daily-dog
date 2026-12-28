@@ -16,6 +16,7 @@ import { AdminCalendar } from '@/pages/admin/Calendar'
 import { AdminBoarding } from '@/pages/admin/Boarding'
 import { WeeklySchedule } from '@/pages/admin/WeeklySchedule'
 import { AdminRoutes } from '@/pages/admin/Routes'
+import { AdminTemplateRoutes } from '@/pages/admin/TemplateRoutes'
 import { AdminReports } from '@/pages/admin/Reports'
 import { WeeklyReport } from '@/pages/admin/WeeklyReport'
 import { MonthlyReport } from '@/pages/admin/MonthlyReport'
@@ -47,6 +48,7 @@ function AppRoutes() {
       { to: '/admin/client-history', label: 'Client History' },
       { to: '/admin/employees', label: 'Employees' },
       { to: '/admin/gallery', label: 'Gallery' },
+      { to: '/admin/template-routes', label: 'Template Routes' },
     ]
     return (
       <Layout navItems={navItems}>
@@ -64,6 +66,7 @@ function AppRoutes() {
           <Route path="/admin/client-history" element={<ClientHistory />} />
           <Route path="/admin/employees" element={<AdminEmployees />} />
           <Route path="/admin/gallery" element={<Gallery isAdmin />} />
+          <Route path="/admin/template-routes" element={<AdminTemplateRoutes />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Routes>
       </Layout>

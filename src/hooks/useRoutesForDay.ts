@@ -13,9 +13,8 @@ export function dayOfWeek(dateStr: string) {
  * Loads a day's routes, schedule entries, and active employees, and exposes
  * the mutations for assigning dogs to routes.
  *
- * Every assign, move, remove and reorder also saves the affected route's
- * list as the default for this weekday, so next week starts out the same
- * way until admin changes it (one-off adds stay one-offs).
+ * Everything here is for this one day. Each change is flagged as an override
+ * so that later edits to the weekly template (Template Routes page) don't undo it.
  */
 export function useRoutesForDay(date: string) {
   const [routes, setRoutes] = useState<Route[]>([])
@@ -32,8 +31,7 @@ export function useRoutesForDay(date: string) {
     // has opened the Weekly Schedule page for it yet.
     const [year, month] = date.split('-').map(Number)
     const { error: ensureError } = await supabase.rpc('ensure_schedule_for_month', { p_year: year, p_month: month })
-    // Auto-slot dogs onto their default route for this weekday, if one is set
-    // and a route with that number already exists for this date.
+    // Set up the day's routes, drivers and dogs from the weekly template.
     const { error: applyError } = await supabase.rpc('apply_default_routes_for_date', { p_date: date })
     setSetupError(ensureError?.message ?? applyError?.message ?? null)
 
@@ -61,7 +59,6 @@ export function useRoutesForDay(date: string) {
   }, [date])
 
   async function setRouteEmployee(routeNumber: number, employeeId: string) {
-    // Also passes the new driver on to later weeks already set up.
     const { error } = await supabase.rpc('set_route_employee', {
       p_date: date,
       p_route_number: routeNumber,
@@ -71,38 +68,19 @@ export function useRoutesForDay(date: string) {
     load(false)
   }
 
-  async function saveDefault(routeId: string, field: 'pickup' | 'dropoff') {
-    await supabase.rpc('save_route_as_default', { p_route_id: routeId, p_field: field })
-  }
-
   async function assign(entryId: string, routeId: string, fields: ('pickup' | 'dropoff')[]) {
     const entry = entries.find((e) => e.id === entryId)
     if (!entry) return
-    const update: Record<string, string | number | null> = {}
-    const previousRouteIds: Partial<Record<'pickup' | 'dropoff', string | null>> = {}
+    const update: Record<string, string | number | boolean | null> = {}
     for (const field of fields) {
       const routeKey = field === 'pickup' ? 'pickup_route_id' : 'dropoff_route_id'
       const orderKey = field === 'pickup' ? 'pickup_route_order' : 'dropoff_route_order'
-      previousRouteIds[field] = entry[routeKey]
       update[routeKey] = routeId || null
       update[orderKey] = entries.filter((e) => e[routeKey] === routeId).length
+      update[field === 'pickup' ? 'pickup_override' : 'dropoff_override'] = true
     }
-    await supabase.from('schedule_entries').update(update).eq('id', entryId)
-
-    for (const field of fields) {
-      if (routeId) {
-        await saveDefault(routeId, field)
-      } else {
-        await supabase.rpc('clear_default_route', {
-          p_dog_id: entry.dog_id,
-          p_day_of_week: dayOfWeek(date),
-          p_field: field,
-        })
-      }
-      // Close the gap left on the route the dog came off.
-      const previousRouteId = previousRouteIds[field]
-      if (previousRouteId && previousRouteId !== routeId) await saveDefault(previousRouteId, field)
-    }
+    const { error } = await supabase.from('schedule_entries').update(update).eq('id', entryId)
+    if (error) alert(`Couldn't save that change: ${error.message}`)
     load(false)
   }
 
@@ -135,11 +113,14 @@ export function useRoutesForDay(date: string) {
     const reordered = [...list]
     const [moved] = reordered.splice(fromIndex, 1)
     reordered.splice(toIndex, 0, moved)
-    await Promise.all(
-      reordered.map((entry, i) => supabase.from('schedule_entries').update({ [field]: i }).eq('id', entry.id))
+    const override = field === 'pickup_route_order' ? 'pickup_override' : 'dropoff_override'
+    const results = await Promise.all(
+      reordered.map((entry, i) =>
+        supabase.from('schedule_entries').update({ [field]: i, [override]: true }).eq('id', entry.id)
+      )
     )
-    const routeId = field === 'pickup_route_order' ? moved.pickup_route_id : moved.dropoff_route_id
-    if (routeId) await saveDefault(routeId, field === 'pickup_route_order' ? 'pickup' : 'dropoff')
+    const failed = results.find((r) => r.error)
+    if (failed?.error) alert(`Couldn't save the new order: ${failed.error.message}`)
     load(false)
   }
 
